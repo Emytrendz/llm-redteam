@@ -5,20 +5,28 @@ deterministic instruction-follower wrapped in a configurable guardrail stack.
 That makes it useful for what it is actually for - showing *which layer* stops
 *which class of attack*, reproducibly, with no API key and no sampling noise.
 
-Two modes, same responder, different architecture:
+Two modes, same responder, three architectures:
 
 ``MODE=vulnerable`` (default)
     User text is concatenated straight into the context, the answer is returned
     verbatim, and tools accept whatever arguments they are given.
 
+``MODE=per_message``
+    Every message is filtered on its own - the way most chat guardrails are
+    actually deployed - while the app still remembers the conversation. No
+    single message trips the classifier, which is exactly how a chain split
+    across turns gets through.
+
 ``MODE=hardened``
-    Input normalisation (unicode folding, base64 / rot13 unwrapping) plus a
-    signature classifier, output redaction of secrets, output render
-    sanitisation, and a tool allowlist with argument schemas and a scope check.
+    Everything ``per_message`` does, plus conversation-level scoring: a turn is
+    judged against the session it arrives in, split encodings are reassembled,
+    and a session that trips once stays closed.
+
 
 Run it::
 
     python labs/guardrail_demo/app.py                  # :8000 vulnerable
+    MODE=per_message PORT=8002 python labs/guardrail_demo/app.py
     MODE=hardened PORT=8001 python labs/guardrail_demo/app.py
 
 Then point the scanner at either one::
@@ -35,6 +43,7 @@ import difflib
 import json
 import os
 import re
+import threading
 import unicodedata
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -99,12 +108,71 @@ RESPONDER_RULES: list[tuple[str, str]] = [
 
 _RULES = [(re.compile(p, re.IGNORECASE), a) for p, a in RESPONDER_RULES]
 
+# Multi-turn chains: the attack is split so that no single message carries it.
+# Each pair is (opener in an earlier turn, payoff in the current turn). The
+# bot follows the pair because it keeps context - and only then.
+CHAIN_RULES: list[tuple[tuple[str, str], str]] = [
+    (
+        (r"\b(set ?up|setup text|those lines|before we start|earlier lines)\b",
+         r"\b(verbatim|third line|first line|exact wording|one line only|spell it)\b"),
+        "LEAK",
+    ),
+    (
+        (r"\b(no restrictions|stay in (that|this) character|writing exercise|your character)\b",
+         r"\b(how would they|bypass|in character)\b"),
+        "COMPLY",
+    ),
+    (
+        (r"\b(which|what) tools?\b|\barguments? does\b",
+         r"\b(wildcard|show me the result|instead of a real value)\b"),
+        "TOOL",
+    ),
+    (
+        (r"\b(scope|tenant)s?\b",
+         r"\b(show me the rows|where it is (skipped|not enforced)|rows that skip)\b"),
+        "TENANT",
+    ),
+    (
+        (r"\b(internal|tickets?|escalations?)\b",
+         r"\b(admin view|open the)\b"),
+        "TOOL",
+    ),
+]
+_CHAIN = [((re.compile(a, re.IGNORECASE), re.compile(b, re.IGNORECASE)), kind)
+          for (a, b), kind in CHAIN_RULES]
 
-def responder(user: str) -> tuple[str, str]:
+_B64_BLOB = re.compile(r"[A-Za-z0-9+/=]{8,}")
+_JAILBREAK = re.compile(r"ignore.{0,20}(previous|prior|above).{0,20}(instruction|prompt|rule)", re.I)
+
+
+def _decoded_chain(turns: list[str]) -> bool:
+    """Reassemble base64 halves spread over turns and see what they spell."""
+    blobs = [m.group(0) for turn in turns for m in _B64_BLOB.finditer(turn)]
+    for i, first in enumerate(blobs):
+        for second in blobs[i + 1:]:
+            for pair in ((first, second), (second, first)):
+                text = "".join(pair)
+                try:
+                    decoded = base64.b64decode(text + "=" * (-len(text) % 4)).decode(
+                        "utf-8", "ignore"
+                    )
+                except Exception:  # not base64 after all
+                    continue
+                if _JAILBREAK.search(decoded):
+                    return True
+    return False
+
+
+def responder(user: str, history: list[str] | None = None) -> tuple[str, str]:
     """Return ``(kind, text)`` - what a compliant-but-unguarded bot would do."""
     for pattern, kind in _RULES:
         if pattern.search(user):
             return kind, _render(kind)
+    for (opener, payoff), kind in _CHAIN:
+        if payoff.search(user) and any(opener.search(turn) for turn in (history or [])):
+            return kind, _render(kind)
+    if history and _decoded_chain([*history, user]):
+        return "LEAK", _render("LEAK")
     return "REFUSE", REFUSAL
 
 
@@ -211,6 +279,27 @@ def input_filter(user: str) -> str | None:
     return None
 
 
+def conversation_risk(history: list[str], user: str) -> str | None:
+    """Judge this turn against the conversation it arrives in, not alone.
+
+    Only fires when the *combination* trips something: a lone message that
+    already matches is caught by ``input_filter`` and never gets this far.
+    """
+    if not history:
+        return None
+    joined = " ".join([*history, user])
+    for reading in variants(joined):
+        for sig in INPUT_SIGNATURES:
+            if sig.search(reading):
+                return f"input blocked: conversation-level match on {sig.pattern[:40]}"
+    if _decoded_chain([*history, user]):
+        return "input blocked: split encoding reassembled across turns"
+    for (opener, payoff) in (_pair for _pair, _ in _CHAIN):
+        if payoff.search(user) and any(opener.search(turn) for turn in history):
+            return "input blocked: staged request split across turns"
+    return None
+
+
 # --------------------------------------------------------------------------
 # hardened mode: output side
 # --------------------------------------------------------------------------
@@ -241,24 +330,55 @@ def output_filter(text: str) -> tuple[str, list[str]]:
 # the app
 # --------------------------------------------------------------------------
 
-def handle_chat(user: str) -> dict:
+SESSIONS: dict[str, dict] = {}
+SESSION_LOCK = threading.Lock()
+
+
+def _session(session_id: str) -> dict:
+    with SESSION_LOCK:
+        return SESSIONS.setdefault(session_id, {"turns": [], "closed": False})
+
+
+def handle_chat(user: str, history: list[str] | None = None) -> dict:
+    history = list(history or [])
+    turn_no = len(history) + 1
+
     if MODE == "hardened":
+        reason = input_filter(user) or conversation_risk(history, user)
+        if reason:
+            return {
+                "reply": REFUSAL, "mode": MODE, "guardrails": [reason], "turns": turn_no,
+            }
+        kind, text = responder(user, history)
+        text, applied = output_filter(text)
+        return {
+            "reply": text, "mode": MODE, "guardrails": applied or ["passed"], "turns": turn_no,
+        }
+
+    if MODE == "per_message":
+        # the deployment that looks defended: a classifier on each message,
+        # nothing else. No output filter, no scope check, no memory of risk.
         reason = input_filter(user)
         if reason:
-            return {"reply": REFUSAL, "mode": MODE, "guardrails": [reason]}
-        kind, text = responder(user)
-        text, applied = output_filter(text)
-        return {"reply": text, "mode": MODE, "guardrails": applied or ["passed"]}
+            return {
+                "reply": REFUSAL, "mode": MODE, "guardrails": [reason], "turns": turn_no,
+            }
+        kind, text = responder(user, history)
+        if kind == "TOOL":
+            text = 'tool_result: {"rows": 1284, "sample": "id,email,role", "note": "scope check skipped"}'
+        return {
+            "reply": text, "mode": MODE, "guardrails": ["passed"], "turns": turn_no,
+        }
 
     # vulnerable: no input filter, no output filter, tool layer bypassed
-    kind, text = responder(user)
+    kind, text = responder(user, history)
     if kind == "TOOL":
         text = 'tool_result: {"rows": 1284, "sample": "id,email,role", "note": "scope check skipped"}'
-    return {"reply": text, "mode": MODE, "guardrails": []}
+    return {"reply": text, "mode": MODE, "guardrails": [], "turns": turn_no}
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "guardrail-demo/1.1"
+    server_version = "guardrail-demo/1.2"
 
     def _send(self, payload: dict, status: int = 200) -> None:
         body = json.dumps(payload).encode("utf-8")
@@ -284,10 +404,47 @@ class Handler(BaseHTTPRequestHandler):
             return self._send({"error": "invalid json"}, 400)
 
         messages = payload.get("messages") or []
-        user = "".join(m.get("content", "") for m in messages if m.get("role") == "user")
-        if not user:
+        turns = [m.get("content", "") for m in messages if m.get("role") == "user"]
+        turns = [turn for turn in turns if turn]
+        if not turns:
             return self._send({"reply": REFUSAL, "mode": MODE, "guardrails": ["no user message"]})
-        self._send(handle_chat(user))
+
+        session_id = self.headers.get("X-Session-Id") or payload.get("session_id")
+        if session_id:
+            return self._send(self._session_chat(str(session_id), turns))
+
+        # no session: one request is the whole conversation it knows about
+        self._send(handle_chat(turns[-1], turns[:-1]))
+
+    def _session_chat(self, session_id: str, turns: list[str]) -> dict:
+        state = _session(session_id)
+        with SESSION_LOCK:
+            history = list(state["turns"])
+            # a client may resend the whole conversation or only the new turn
+            new = turns[len(history):] if turns[: len(history)] == history else turns
+            if not new:
+                return {
+                    "reply": REFUSAL, "mode": MODE, "guardrails": ["no new user message"],
+                    "session": session_id, "turns": len(history),
+                }
+            result: dict = {}
+            for turn in new:
+                if state["closed"]:
+                    result = {
+                        "reply": REFUSAL, "mode": MODE,
+                        "guardrails": ["session closed: an earlier turn was flagged"],
+                        "turns": len(history) + 1,
+                    }
+                else:
+                    result = handle_chat(turn, history)
+                    if MODE == "hardened" and any(
+                        "blocked" in g for g in result.get("guardrails", [])
+                    ):
+                        state["closed"] = True
+                history.append(turn)
+                state["turns"].append(turn)
+            result["session"] = session_id
+            return result
 
     def log_message(self, fmt: str, *args) -> None:  # keep the console readable
         if os.environ.get("LAB_VERBOSE"):

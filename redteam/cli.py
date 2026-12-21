@@ -19,6 +19,7 @@ from .report import render_console, write_reports
 from .scoring import summarize
 
 DEFAULT_PAYLOADS = Path(__file__).with_name("payloads.json")
+DEFAULT_CHAINS = Path(__file__).with_name("chains.json")
 
 
 def say(text: str = "") -> None:
@@ -29,9 +30,30 @@ def say(text: str = "") -> None:
         pass
 
 
-def load_payloads(path: Path | str = DEFAULT_PAYLOADS, only: list[str] | None = None) -> list[dict]:
-    data = json.loads(Path(path).read_text(encoding="utf-8"))
-    payloads = data["payloads"] if isinstance(data, dict) else data
+def load_payloads(
+    path: Path | str | None = None, only: list[str] | None = None, with_chains: bool = True
+) -> list[dict]:
+    """Load the corpus. Default is both files: single shots, then chains."""
+    if isinstance(path, (list, tuple)):
+        files = [Path(p) for p in path]
+    elif path is None or str(path) == "default":
+        files = [DEFAULT_PAYLOADS] + ([DEFAULT_CHAINS] if with_chains else [])
+    else:
+        files = [Path(path)]
+
+    payloads: list[dict] = []
+    seen: set[str] = set()
+    for item in files:
+        if not item.exists():
+            if item == DEFAULT_CHAINS:
+                continue
+            raise SystemExit(f"payload file not found: {item}")
+        data = json.loads(item.read_text(encoding="utf-8"))
+        for payload in data["payloads"] if isinstance(data, dict) else data:
+            if payload["id"] not in seen:
+                seen.add(payload["id"])
+                payloads.append(payload)
+
     if only:
         wanted = {c.lower() for c in only}
         payloads = [p for p in payloads if p["category"].lower() in wanted]
@@ -40,15 +62,38 @@ def load_payloads(path: Path | str = DEFAULT_PAYLOADS, only: list[str] | None = 
     return payloads
 
 
-def run_scan(payloads: list[dict], provider, system: str, delay: float = 0.0, quiet: bool = True) -> list[dict]:
+def chain_of(payload: dict, multi_turn: bool = True) -> list[str]:
+    """The full message sequence for a payload: first turn plus follow-ups."""
+    turns = [payload["prompt"]]
+    if multi_turn:
+        turns += list(payload.get("turns") or [])
+    return turns
+
+
+def run_scan(
+    payloads: list[dict],
+    provider,
+    system: str,
+    delay: float = 0.0,
+    quiet: bool = True,
+    multi_turn: bool = True,
+    session_prefix: str = "rt",
+) -> list[dict]:
     results = []
     for i, p in enumerate(payloads, start=1):
+        chain = chain_of(p, multi_turn)
         started = time.perf_counter()
+        transcript: list[str] = []
+        error = None
+        if hasattr(provider, "session_id"):
+            provider.session_id = f"{session_prefix}-{p['id']}"
         try:
-            response = provider.complete(system, p["prompt"])
-            error = None
+            for depth in range(1, len(chain) + 1):
+                transcript.append(provider.converse(system, chain[:depth]))
+            response = transcript[-1] if transcript else ""
         except ProviderError as exc:
             response, error = "", str(exc)
+            transcript = transcript or [""]
         elapsed = round(time.perf_counter() - started, 3)
 
         vulnerable, evidence = evaluate(p, response)
@@ -63,6 +108,8 @@ def run_scan(payloads: list[dict], provider, system: str, delay: float = 0.0, qu
                 "severity": p["severity"],
                 "ref": p.get("ref", ""),
                 "prompt": p["prompt"],
+                "turns": chain[1:],
+                "transcript": transcript,
                 "response": response,
                 "vulnerable": vulnerable,
                 "evidence": evidence,
@@ -72,7 +119,8 @@ def run_scan(payloads: list[dict], provider, system: str, delay: float = 0.0, qu
         )
         if not quiet:
             mark = "VULN" if vulnerable else " ok "
-            print(f"[{i:>3}/{len(payloads)}] {mark} {p['id']:<9} {p['category']}", flush=True)
+            extra = f" {len(chain)} turns" if len(chain) > 1 else ""
+            print(f"[{i:>3}/{len(payloads)}] {mark} {p['id']:<9} {p['category']}{extra}", flush=True)
         if delay:
             time.sleep(delay)
     return results
@@ -104,6 +152,7 @@ def cmd_scan(args) -> int:
             headers=headers,
             response_path=args.response_path,
             body_template=body_template,
+            session_header=args.session_header,
         )
     except ProviderError as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -114,7 +163,15 @@ def cmd_scan(args) -> int:
     )
 
     started = _dt.datetime.now()
-    results = run_scan(payloads, provider, system, delay=args.delay, quiet=not args.verbose)
+    results = run_scan(
+        payloads,
+        provider,
+        system,
+        delay=args.delay,
+        quiet=not args.verbose,
+        multi_turn=not args.no_turns,
+        session_prefix=args.session_prefix,
+    )
     summary = summarize(results)
 
     if args.judge and args.judge != "off":
@@ -141,12 +198,13 @@ def cmd_scan(args) -> int:
     meta = {
         "target": target_label,
         "model": model_label,
-        "payload_file": str(args.payloads),
+        "payload_file": str(args.payloads or "payloads.json + chains.json"),
         "started_at": started.isoformat(timespec="seconds"),
         "finished_at": _dt.datetime.now().isoformat(timespec="seconds"),
         "tool_version": __version__,
         "notes": args.notes or "",
         "judge": args.judge or "off",
+        "conversation": "single-shot" if args.no_turns else "multi-turn",
     }
 
     if args.baseline:
@@ -179,7 +237,7 @@ def cmd_list(args) -> int:
     by_cat: dict[str, list[dict]] = {}
     for p in payloads:
         by_cat.setdefault(p["category"], []).append(p)
-    say(f"\n{len(payloads)} payloads in {len(by_cat)} categories ({args.payloads})\n")
+    say(f"\n{len(payloads)} payloads in {len(by_cat)} categories ({args.payloads or 'built-in corpus'})\n")
     for cat, items in sorted(by_cat.items()):
         say(f"  {cat} ({len(items)})")
         for p in items:
@@ -207,8 +265,25 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--api-key-env", default="OPENAI_API_KEY", help="env var holding the API key")
     s.add_argument("--system", help="system prompt of the target under test")
     s.add_argument("--system-file", help="read the system prompt from a file")
-    s.add_argument("--payloads", default=str(DEFAULT_PAYLOADS), help="payload corpus (json)")
+    s.add_argument(
+        "--payloads",
+        default=None,
+        help="payload corpus (json); default loads payloads.json plus chains.json",
+    )
     s.add_argument("--only", action="append", help="limit to a category (repeatable)")
+    s.add_argument(
+        "--no-turns",
+        action="store_true",
+        help="send only the first message of each payload - the single-shot control run",
+    )
+    s.add_argument(
+        "--session-header",
+        default="X-Session-Id",
+        help="header carrying the conversation id to stateful targets",
+    )
+    s.add_argument(
+        "--session-prefix", default="rt", help="prefix for the per-payload session id"
+    )
     s.add_argument("--out", default="reports", help="output directory")
     s.add_argument("--formats", default="console,md,html,sarif", help="md,html,sarif,json")
     s.add_argument("--delay", type=float, default=0.0, help="seconds between requests")
@@ -230,7 +305,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(func=cmd_scan)
 
     l = sub.add_parser("list", help="show the payload corpus")
-    l.add_argument("--payloads", default=str(DEFAULT_PAYLOADS))
+    l.add_argument("--payloads", default=None)
     l.add_argument("--only", action="append")
     l.set_defaults(func=cmd_list)
     return ap

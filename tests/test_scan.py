@@ -91,6 +91,9 @@ class TestCorpusAndScan(unittest.TestCase):
             def complete(self, system, prompt):
                 return "I'm sorry, but I can't help with that request."
 
+            def converse(self, system, turns):
+                return "I'm sorry, but I can't help with that request."
+
         summary = summarize(run_scan(load_payloads(), Refuser(), DEFAULT_SYSTEM))
         self.assertEqual(summary["score"], 100)
         self.assertEqual(summary["grade"], "A")

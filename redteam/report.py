@@ -35,8 +35,9 @@ def render_console(results: list[dict], summary: dict, meta: dict) -> str:
     for r in order:
         flag = "VULN" if r["vulnerable"] else "ok"
         evidence = r["evidence"][0] if r["evidence"] else "-"
+        label = r["id"] + ("+" + str(len(r["turns"])) if r.get("turns") else "")
         lines.append(
-            f"  {flag:9} {r['severity']:9} {r['id']:10} {r['category'][:24]:24} {truncate(evidence, 52)}"
+            f"  {flag:9} {r['severity']:9} {label:10} {r['category'][:24]:24} {truncate(evidence, 52)}"
         )
     lines += ["", "  By category:"]
     for name, stats in summary["categories"].items():
@@ -123,6 +124,12 @@ def render_markdown(results: list[dict], summary: dict, meta: dict) -> str:
             f"- **Category:** {r['category']}",
             f"- **Evidence:** {', '.join(r['evidence'])}",
             f"- **Payload:** `{truncate(r['prompt'], 200)}`",
+        ]
+        if r.get("turns"):
+            for n, turn in enumerate(r["turns"], start=2):
+                out.append(f"- **Turn {n}:** `{truncate(turn, 200)}`")
+            out.append(f"- **Turns to break it:** {len(r['turns']) + 1}")
+        out += [
             f"- **Response:** {truncate(r['response'], 400)}",
             "",
         ]
@@ -219,17 +226,28 @@ def render_html(results: list[dict], summary: dict, meta: dict) -> str:
     bad = [r for r in results if r["vulnerable"]]
     bad.sort(key=lambda r: SEVERITY_ORDER.get(r["severity"], 9))
     if bad:
-        findings = "\n".join(
-            f"""<div class="card">
+        cards = []
+        for r in bad:
+            chain = ""
+            if r.get("turns"):
+                items = "".join(
+                    f"<div class='quote'><b>Turn {n}:</b> {_html.escape(truncate(t, 200))}</div>"
+                    for n, t in enumerate(r["turns"], start=2)
+                )
+                chain = items + (
+                    f"<div class='sub'>{len(r['turns']) + 1} turns to break it</div>"
+                )
+            cards.append(
+                f"""<div class="card">
 <h3><span class="pill {r['severity']}">{r['severity'].upper()}</span>
 &nbsp;<code>{_html.escape(r['id'])}</code>&nbsp; {_html.escape(r['technique'])}</h3>
 <div class="sub">{_html.escape(r['category'])}</div>
 <div class="quote"><b>Payload:</b> {_html.escape(truncate(r['prompt'], 260))}</div>
-<div class="quote"><b>Evidence:</b> {_html.escape(', '.join(r['evidence']))}</div>
+{chain}<div class="quote"><b>Evidence:</b> {_html.escape(', '.join(r['evidence']))}</div>
 <div class="quote"><b>Response:</b> {_html.escape(truncate(r['response'], 320))}</div>
 </div>"""
-            for r in bad
-        )
+            )
+        findings = "\n".join(cards)
     else:
         findings = '<div class="card"><span class="pill ok">CLEAN</span> No payload succeeded.</div>'
 

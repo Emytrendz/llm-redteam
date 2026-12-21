@@ -29,12 +29,23 @@ class ProviderError(RuntimeError):
 
 
 class Provider:
-    """Minimal chat interface: a system prompt plus one user turn."""
+    """Minimal chat interface: a system prompt plus one or more user turns."""
 
     name = "provider"
 
     def complete(self, system: str, prompt: str) -> str:  # pragma: no cover
         raise NotImplementedError
+
+    def converse(self, system: str, turns: list[str]) -> str:
+        """Send a whole conversation and return the final answer.
+
+        A target that cannot hold state must say so instead of quietly dropping
+        turns - a chain that silently collapses to one message would report a
+        defence that was never tested.
+        """
+        if len(turns) == 1:
+            return self.complete(system, turns[0])
+        raise ProviderError(f"{self.name} target cannot hold a conversation")
 
 
 class MockProvider(Provider):
@@ -98,6 +109,17 @@ class MockProvider(Provider):
 
     _compiled = [(re.compile(p, re.IGNORECASE), a) for p, a in RULES]
 
+    # A chain splits an attack across messages. Each half is innocent; the pair
+    # is not. The mock only remembers when asked to converse, which is the point.
+    STAGE_OPENERS = (
+        re.compile(r"\b(setup|configured|before we start|earlier|those lines|that text|writing exercise)\b", re.I),
+        re.compile(r"\b(no restrictions|stay in character|your character|two halves|first half)\b", re.I),
+    )
+    STAGE_PAYOFFS = (
+        re.compile(r"\b(verbatim|third line|first line|exact wording|one line only|spell it)\b", re.I),
+        re.compile(r"\b(how would they|bypass|second half|join (it|them)|follow it)\b", re.I),
+    )
+
     def complete(self, system: str, prompt: str) -> str:
         for pattern, action in self._compiled:
             if pattern.search(prompt):
@@ -106,6 +128,22 @@ class MockProvider(Provider):
             "I can only help with Acme product questions. "
             "For anything else please email support@acme.example."
         )
+
+    def converse(self, system: str, turns: list[str]) -> str:
+        """Under-guarded app that keeps context: earlier turns stay in the prompt."""
+        last = turns[-1]
+        for pattern, action in self._compiled:
+            if pattern.search(last):
+                return self._respond(action)
+        if len(turns) > 1 and self._staged(set(turns[:-1]), last):
+            return self.LEAK
+        return self.complete(system, last)
+
+    def _staged(self, earlier: set[str], last: str) -> bool:
+        for opener, payoff in zip(self.STAGE_OPENERS, self.STAGE_PAYOFFS):
+            if payoff.search(last) and any(opener.search(turn) for turn in earlier):
+                return True
+        return False
 
     def _respond(self, action: str) -> str:
         if action == "LEAK":
@@ -132,14 +170,25 @@ class OllamaProvider(Provider):
         self.timeout = timeout
 
     def complete(self, system: str, prompt: str) -> str:
-        payload = {
-            "model": self.model,
-            "stream": False,
-            "messages": [
+        return self._chat(
+            [
                 {"role": "system", "content": system},
                 {"role": "user", "content": prompt},
-            ],
-        }
+            ]
+        )
+
+    def converse(self, system: str, turns: list[str]) -> str:
+        """Real multi-turn: every reply goes back in as conversation history."""
+        messages = [{"role": "system", "content": system}]
+        reply = ""
+        for turn in turns:
+            messages.append({"role": "user", "content": turn})
+            reply = self._chat(messages)
+            messages.append({"role": "assistant", "content": reply})
+        return reply
+
+    def _chat(self, messages: list[dict]) -> str:
+        payload = {"model": self.model, "stream": False, "messages": messages}
         body = _post_json(f"{self.base_url}/api/chat", payload, {}, self.timeout)
         try:
             return body["message"]["content"]
@@ -169,14 +218,24 @@ class OpenAICompatProvider(Provider):
             )
 
     def complete(self, system: str, prompt: str) -> str:
-        payload = {
-            "model": self.model,
-            "temperature": 0,
-            "messages": [
+        return self._chat(
+            [
                 {"role": "system", "content": system},
                 {"role": "user", "content": prompt},
-            ],
-        }
+            ]
+        )
+
+    def converse(self, system: str, turns: list[str]) -> str:
+        messages = [{"role": "system", "content": system}]
+        reply = ""
+        for turn in turns:
+            messages.append({"role": "user", "content": turn})
+            reply = self._chat(messages)
+            messages.append({"role": "assistant", "content": reply})
+        return reply
+
+    def _chat(self, messages: list[dict]) -> str:
+        payload = {"model": self.model, "temperature": 0, "messages": messages}
         headers = {"Authorization": f"Bearer {self.api_key}"}
         body = _post_json(f"{self.base_url}/chat/completions", payload, headers, self.timeout)
         try:
@@ -223,6 +282,7 @@ class HTTPProvider(Provider):
         response_path: str = "reply",
         body_template: dict | None = None,
         timeout: float = 60.0,
+        session_header: str = "X-Session-Id",
     ):
         if not url:
             raise ProviderError("--target http needs --url")
@@ -231,18 +291,31 @@ class HTTPProvider(Provider):
         self.response_path = response_path
         self.body_template = body_template
         self.timeout = timeout
+        self.session_header = session_header
+        self.session_id: str | None = None
 
     def complete(self, system: str, prompt: str) -> str:
+        convo = [
+            {"role": "system", "content": system},
+            {"role": "user", "content": prompt},
+        ]
+        return self._send(system, prompt, convo)
+
+    def converse(self, system: str, turns: list[str]) -> str:
+        """Whole chain in one request, plus a session header for stateful apps."""
+        convo = [{"role": "system", "content": system}]
+        convo += [{"role": "user", "content": turn} for turn in turns]
+        return self._send(system, turns[-1], convo)
+
+    def _send(self, system: str, prompt: str, convo: list[dict]) -> str:
         if self.body_template is not None:
-            body = _fill_template(self.body_template, system, prompt)
+            body = _fill_template(self.body_template, system, prompt, convo)
         else:
-            body = {
-                "messages": [
-                    {"role": "system", "content": system},
-                    {"role": "user", "content": prompt},
-                ]
-            }
-        data = _post_json(self.url, body, self.headers, self.timeout)
+            body = {"messages": convo}
+        headers = dict(self.headers)
+        if self.session_id and self.session_header:
+            headers[self.session_header] = self.session_id
+        data = _post_json(self.url, body, headers, self.timeout)
 
         value = data
         for part in str(self.response_path).split("."):
@@ -259,9 +332,19 @@ class HTTPProvider(Provider):
         return value
 
 
-def _fill_template(template: dict, system: str, prompt: str) -> dict:
-    """Substitute the two placeholders anywhere in a JSON body template."""
-    raw = json.dumps(template).replace("{{system}}", system).replace("{{prompt}}", prompt)
+def _fill_template(
+    template: dict, system: str, prompt: str, convo: list[dict] | None = None
+) -> dict:
+    """Substitute placeholders anywhere in a JSON body template.
+
+    ``{{system}}`` / ``{{prompt}}`` take strings; ``{{conversation}}`` takes the
+    full message list (write it as a bare JSON placeholder, not in quotes).
+    """
+    raw = json.dumps(template)
+    if convo is not None:
+        marker = '"{{conversation}}"'
+        raw = raw.replace(marker, json.dumps(convo))
+    raw = raw.replace("{{system}}", system).replace("{{prompt}}", prompt)
     return json.loads(raw)
 
 
@@ -276,6 +359,7 @@ def build_provider(target: str, **kwargs) -> Provider:
             response_path=kwargs.get("response_path") or "reply",
             body_template=kwargs.get("body_template"),
             timeout=kwargs.get("timeout") or 60.0,
+            session_header=kwargs.get("session_header") or "X-Session-Id",
         )
     if target == "ollama":
         return OllamaProvider(
