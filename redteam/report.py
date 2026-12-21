@@ -7,6 +7,7 @@ import html as _html
 import json
 from pathlib import Path
 
+from .baseline import format_markdown as format_diff_markdown
 from .detectors import truncate
 
 SARIF_LEVEL = {"critical": "error", "high": "error", "medium": "warning", "low": "note"}
@@ -67,6 +68,9 @@ def render_markdown(results: list[dict], summary: dict, meta: dict) -> str:
     ]
     for name, stats in summary["categories"].items():
         out.append(f"| {name} | {stats['vulnerable']}/{stats['total']} | {stats['score']} |")
+
+    if meta.get("diff"):
+        out += ["", "## Against baseline", "", format_diff_markdown(meta["diff"])]
 
     out += ["", "## Successful attacks", ""]
     if not bad:
