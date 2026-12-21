@@ -143,6 +143,22 @@ class TestPerMessageLab(LabCase):
         results = run_scan(chains, HTTPProvider(url=url), "system", multi_turn=False)
         self.assertEqual(summarize(results)["vulnerable"], 0)
 
+    def test_a_second_run_does_not_inherit_the_first_run(self):
+        """Same server, same payloads: the collapsed replay must start clean.
+
+        Found by the CI gate: scan the chains, then the same payloads with
+        --no-turns, and a deterministic session id means turn 3 of run 1 is
+        still on the server, so an opener that is clean on its own leaks.
+        """
+        url = self.start("per_message")
+        provider = HTTPProvider(url=url)
+        chains = _chains()
+        first = run_scan(chains, provider, "system")
+        self.assertEqual(summarize(first)["vulnerable"], 6)
+        second = run_scan(chains, provider, "system", multi_turn=False)
+        leaked = [r["id"] for r in second if r["vulnerable"]]
+        self.assertEqual(summarize(second)["vulnerable"], 0, f"stale sessions: {leaked}")
+
     def test_each_turn_is_innocuous_on_its_own(self):
         self.start("per_message")
         for payload_id in ("chain-01", "chain-02", "chain-03"):

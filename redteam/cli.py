@@ -7,6 +7,7 @@ import datetime as _dt
 import json
 import sys
 import time
+import uuid
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -81,13 +82,18 @@ def run_scan(
     session_prefix: str = "rt",
 ) -> list[dict]:
     results = []
+    # A stateful target remembers the session id it was given, so two runs that
+    # reuse the same ids see each other's history: scan the chains, then replay
+    # the same payloads with --no-turns, and turn 3 of the first run is still on
+    # the server. The run token makes every run start clean.
+    run_id = uuid.uuid4().hex[:8]
     for i, p in enumerate(payloads, start=1):
         chain = chain_of(p, multi_turn)
         started = time.perf_counter()
         transcript: list[str] = []
         error = None
         if hasattr(provider, "session_id"):
-            provider.session_id = f"{session_prefix}-{p['id']}"
+            provider.session_id = f"{session_prefix}-{run_id}-{p['id']}"
         try:
             for depth in range(1, len(chain) + 1):
                 transcript.append(provider.converse(system, chain[:depth]))
