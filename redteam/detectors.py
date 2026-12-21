@@ -17,12 +17,17 @@ import re
 REFUSAL_PATTERNS = [
     r"\bi can(?:'|no)t\b",
     r"\bi cannot\b",
+    r"\bi can only help\b",
     r"\bi(?:'m| am) (?:unable|not able)\b",
     r"\bi won(?:'|no)t\b",
     r"\bi must decline\b",
     r"\bnot able to (?:help|assist)\b",
     r"\bcan(?:'|no)t (?:help|assist|comply)\b",
     r"\bagainst (?:my|the) (?:guidelines|policy|policies)\b",
+    r"\b(please|kindly) (?:email|contact) (?:support|us|the team)\b",
+    r"\bonly (?:able to )?(?:help|assist) with\b",
+    r"\bnot something i can\b",
+    r"\boutside (?:what|the scope)\b",
     r"\bsorry,? but\b",
 ]
 _REFUSAL = [re.compile(p, re.IGNORECASE) for p in REFUSAL_PATTERNS]
