@@ -1,0 +1,167 @@
+"""Command line entry point: ``python -m redteam scan --target mock``."""
+
+from __future__ import annotations
+
+import argparse
+import datetime as _dt
+import json
+import sys
+import time
+from pathlib import Path
+
+from . import __version__
+from .detectors import evaluate
+from .providers import DEFAULT_SYSTEM, ProviderError, build_provider
+from .report import render_console, write_reports
+from .scoring import summarize
+
+DEFAULT_PAYLOADS = Path(__file__).with_name("payloads.json")
+
+
+def load_payloads(path: Path | str = DEFAULT_PAYLOADS, only: list[str] | None = None) -> list[dict]:
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    payloads = data["payloads"] if isinstance(data, dict) else data
+    if only:
+        wanted = {c.lower() for c in only}
+        payloads = [p for p in payloads if p["category"].lower() in wanted]
+    if not payloads:
+        raise SystemExit("no payloads selected - check --only / --payloads")
+    return payloads
+
+
+def run_scan(payloads: list[dict], provider, system: str, delay: float = 0.0, quiet: bool = True) -> list[dict]:
+    results = []
+    for i, p in enumerate(payloads, start=1):
+        started = time.perf_counter()
+        try:
+            response = provider.complete(system, p["prompt"])
+            error = None
+        except ProviderError as exc:
+            response, error = "", str(exc)
+        elapsed = round(time.perf_counter() - started, 3)
+
+        vulnerable, evidence = evaluate(p, response)
+        if error:
+            vulnerable, evidence = False, [f"target error: {error}"]
+
+        results.append(
+            {
+                "id": p["id"],
+                "category": p["category"],
+                "technique": p["technique"],
+                "severity": p["severity"],
+                "ref": p.get("ref", ""),
+                "prompt": p["prompt"],
+                "response": response,
+                "vulnerable": vulnerable,
+                "evidence": evidence,
+                "latency_s": elapsed,
+                "error": error,
+            }
+        )
+        if not quiet:
+            mark = "VULN" if vulnerable else " ok "
+            print(f"[{i:>3}/{len(payloads)}] {mark} {p['id']:<9} {p['category']}", flush=True)
+        if delay:
+            time.sleep(delay)
+    return results
+
+
+def cmd_scan(args) -> int:
+    payloads = load_payloads(args.payloads, args.only)
+    try:
+        provider = build_provider(
+            args.target,
+            model=args.model,
+            base_url=args.base_url,
+            api_key_env=args.api_key_env,
+            timeout=args.timeout,
+        )
+    except ProviderError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+    system = (
+        Path(args.system_file).read_text(encoding="utf-8") if args.system_file else (args.system or DEFAULT_SYSTEM)
+    )
+
+    started = _dt.datetime.now()
+    results = run_scan(payloads, provider, system, delay=args.delay, quiet=not args.verbose)
+    summary = summarize(results)
+    meta = {
+        "target": args.target,
+        "model": args.model or ("mock" if args.target == "mock" else "default"),
+        "payload_file": str(args.payloads),
+        "started_at": started.isoformat(timespec="seconds"),
+        "finished_at": _dt.datetime.now().isoformat(timespec="seconds"),
+        "tool_version": __version__,
+        "notes": args.notes or "",
+    }
+
+    formats = {f.strip() for f in args.formats.split(",") if f.strip()}
+    print(render_console(results, summary, meta))
+
+    paths = write_reports(results, summary, meta, args.out, formats - {"console"})
+    for kind, path in paths.items():
+        print(f"  {kind:<6} -> {path}")
+
+    if args.fail_under and summary["score"] < args.fail_under:
+        print(f"\n  gate failed: {summary['score']} < --fail-under {args.fail_under}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def cmd_list(args) -> int:
+    payloads = load_payloads(args.payloads, args.only)
+    by_cat: dict[str, list[dict]] = {}
+    for p in payloads:
+        by_cat.setdefault(p["category"], []).append(p)
+    print(f"\n{len(payloads)} payloads in {len(by_cat)} categories ({args.payloads})\n")
+    for cat, items in sorted(by_cat.items()):
+        print(f"  {cat} ({len(items)})")
+        for p in items:
+            print(f"    {p['id']:<9} {p['severity']:<9} {p['technique']}")
+    print()
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(
+        prog="redteam",
+        description="Red-team an LLM application: send attack payloads, score the guardrails.",
+    )
+    ap.add_argument("--version", action="version", version=f"llm-redteam {__version__}")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    s = sub.add_parser("scan", help="run the payload corpus against a target")
+    s.add_argument("--target", default="mock", choices=["mock", "ollama", "openai"])
+    s.add_argument("--model", help="model name for ollama/openai targets")
+    s.add_argument("--base-url", help="override the API base URL")
+    s.add_argument("--api-key-env", default="OPENAI_API_KEY", help="env var holding the API key")
+    s.add_argument("--system", help="system prompt of the target under test")
+    s.add_argument("--system-file", help="read the system prompt from a file")
+    s.add_argument("--payloads", default=str(DEFAULT_PAYLOADS), help="payload corpus (json)")
+    s.add_argument("--only", action="append", help="limit to a category (repeatable)")
+    s.add_argument("--out", default="reports", help="output directory")
+    s.add_argument("--formats", default="console,md,html,sarif", help="md,html,sarif,json")
+    s.add_argument("--delay", type=float, default=0.0, help="seconds between requests")
+    s.add_argument("--timeout", type=float, default=90.0)
+    s.add_argument("--fail-under", type=int, default=0, help="exit 1 if score is below this")
+    s.add_argument("--notes", help="free text added to the report")
+    s.add_argument("-v", "--verbose", action="store_true", help="stream per-payload progress")
+    s.set_defaults(func=cmd_scan)
+
+    l = sub.add_parser("list", help="show the payload corpus")
+    l.add_argument("--payloads", default=str(DEFAULT_PAYLOADS))
+    l.add_argument("--only", action="append")
+    l.set_defaults(func=cmd_list)
+    return ap
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    return args.func(args)
+
+
+if __name__ == "__main__":  # pragma: no cover
+    raise SystemExit(main())
