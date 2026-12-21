@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "llm-redteam"
-version = "1.5.1"
+version = "1.6.0"
 description = "A small, dependency-free red-team harness for LLM applications: 50 attack payloads and a chain generator, severity-weighted scoring, baseline diffing, judge second opinions, SARIF output."
 readme = "README.md"
 requires-python = ">=3.10"
