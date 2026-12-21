@@ -34,7 +34,7 @@ v1.0.0 shipped at 95 with two holes still open. Both are closed in v1.1.0, and t
 ## Quick start
 
 ```bash
-git clone <your-repo-url> && cd llm-redteam
+git clone https://github.com/Emytrendz/llm-redteam.git && cd llm-redteam
 python -m redteam scan --target mock                        # offline, no key
 python labs/guardrail_demo/app.py &                         # vulnerable on :8000
 MODE=hardened PORT=8001 python labs/guardrail_demo/app.py & # hardened on :8001
