@@ -28,14 +28,25 @@ jobs:
           python -m redteam scan --target mock --out reports --formats md,html,sarif
           python -m redteam scan --target mock --judge heuristic --out reports/judged --formats md,json
           grep -q "Judge second opinion" reports/judged/redteam-mock.md
-      - name: Lab e2e - same attacks, two guardrail configs
+      - name: Lab e2e - same attacks, three guardrail configs
         run: |
           python labs/guardrail_demo/app.py &
           MODE=hardened PORT=8001 python labs/guardrail_demo/app.py &
+          MODE=per_message PORT=8002 python labs/guardrail_demo/app.py &
           sleep 2
           python -m redteam scan --target http --url http://127.0.0.1:8000/chat --out reports --formats json,md
           python -m redteam scan --target http --url http://127.0.0.1:8001/chat --out reports \
-            --baseline reports/redteam-127.0.0.1-8000.json --fail-under 90
+            --baseline reports/redteam-127.0.0.1-8000.json --fail-under 100
+          # a per-message classifier looks fine on single shots ...
+          python -m redteam scan --target http --url http://127.0.0.1:8002/chat \
+            --payloads redteam/payloads.json --out reports/per-message --fail-under 90
+          # ... and the same six attacks land once they are conversations
+          python -m redteam scan --target http --url http://127.0.0.1:8002/chat \
+            --only multi_turn --out reports/chains --formats json,md
+          grep -q "Turns to break it" reports/chains/redteam-127.0.0.1-8002.md
+          # collapsed to single messages, the target defends them again
+          python -m redteam scan --target http --url http://127.0.0.1:8002/chat \
+            --only multi_turn --no-turns --out reports/chains-off --fail-under 100
       - name: Upload report
         if: matrix.python-version == '3.13'
         uses: actions/upload-artifact@v4
