@@ -412,6 +412,10 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--timeout", type=float, default=60.0)
     g.add_argument("--notes", help="free text stored in the generated corpus")
     g.set_defaults(func=cmd_generate)
+
+    from .serve import build_parser as build_serve_parser
+
+    build_serve_parser(sub)
     return ap
 
 
