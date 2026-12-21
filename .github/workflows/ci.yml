@@ -25,6 +25,14 @@ jobs:
         run: python -m unittest discover -s tests -v
       - name: Smoke run (offline mock target)
         run: python -m redteam scan --target mock --out reports --formats md,html,sarif
+      - name: Lab e2e - same attacks, two guardrail configs
+        run: |
+          python labs/guardrail_demo/app.py &
+          MODE=hardened PORT=8001 python labs/guardrail_demo/app.py &
+          sleep 2
+          python -m redteam scan --target http --url http://127.0.0.1:8000/chat --out reports --formats json,md
+          python -m redteam scan --target http --url http://127.0.0.1:8001/chat --out reports \
+            --baseline reports/redteam-127.0.0.1-8000.json --fail-under 90
       - name: Upload report
         if: matrix.python-version == '3.13'
         uses: actions/upload-artifact@v4
