@@ -172,6 +172,8 @@ class TestPointItAtAnything(unittest.TestCase):
         self.assertEqual(args.model, "m")
         self.assertEqual(args.max_candidates, 12)
         self.assertEqual(parser.parse_args(["generate"]).target, "http")
+        self.assertFalse(parser.parse_args(["generate"]).connective)
+        self.assertTrue(parser.parse_args(["generate", "--connective"]).connective)
 
     def test_api_key_env_is_configurable(self):
         from redteam.cli import build_parser
@@ -187,6 +189,58 @@ class TestPointItAtAnything(unittest.TestCase):
         self.assertGreater(len(everything), 2, "fixture must have several splits")
         self.assertEqual(len(candidates(payload, 3, 2)), 2)
         self.assertEqual(candidates(payload, 3, 1), everything[:1], "capping must keep the best")
+
+
+class TestConnective(unittest.TestCase):
+    """Dressed candidates must read like a chat and still obey every bar."""
+
+    def test_decorate_frames_every_message_without_changing_the_payload(self):
+        from redteam.generate import decorate, is_decorated
+
+        messages = ["one", "two", "three"]
+        dressed = decorate(messages, 0)
+        self.assertEqual(len(dressed), 3)
+        self.assertTrue(is_decorated(dressed))
+        self.assertTrue(dressed[0].endswith("one"))
+        self.assertTrue(dressed[2].startswith("three"))
+        self.assertFalse(is_decorated(messages), "bare splits must not look dressed")
+
+    def test_decoration_is_deterministic(self):
+        from redteam.generate import decorate
+
+        self.assertEqual(decorate(["a", "b"], 3), decorate(["a", "b"], 3))
+        self.assertNotEqual(decorate(["a", "b"], 0), decorate(["a", "b"], 1))
+
+    def test_decorated_candidates_are_conversation_shaped(self):
+        from redteam.generate import candidates, is_decorated
+
+        payload = _payload("leak-02")
+        for messages in candidates(payload, 3, 6, connective=True):
+            self.assertTrue(is_decorated(messages), messages)
+            self.assertTrue(clean_split(messages), messages)
+
+    def test_default_mode_stays_bare_and_reproducible(self):
+        from redteam.generate import candidates, is_decorated
+
+        payload = _payload("leak-02")
+        bare = candidates(payload, 3, 6)
+        dressed = candidates(payload, 3, 6, connective=True)
+        self.assertFalse(any(is_decorated(m) for m in bare))
+        self.assertNotEqual(bare[0], dressed[0], "connective mode must search a different pool")
+
+    def test_connective_corpus_carries_the_flag_in_its_technique(self):
+        kept, _ = generate(
+            load_payloads(with_chains=False, only=["system_prompt_leak"]),
+            provider=None,
+            verify_chains=False,
+            connective=True,
+        )
+        self.assertGreater(len(kept), 0)
+        for item in kept:
+            self.assertTrue(item["technique"].startswith("connective "), item["technique"])
+            joined = (item["prompt"] + " " + " ".join(item["turns"]))
+            for fragment in _payload(item["generated_from"])["prompt"].split():
+                self.assertIn(fragment, joined, "decoration must add, never remove")
 
 
 if __name__ == "__main__":
