@@ -1,6 +1,6 @@
 # llm-redteam
 
-**Red-team an LLM app in one command.** 50 attack payloads (44 single shots + 6 multi-turn chains), a chain generator that searches your filter for splits, severity-weighted scoring, before/after baseline diffing, judge second opinions, SARIF for CI. Zero dependencies, no API key needed to run it.
+**Red-team an LLM app in one command.** 50 attack payloads (44 single shots + 6 multi-turn chains), a chain generator that searches your filter for splits, severity-weighted scoring, before/after baseline diffing, judge second opinions, SARIF for CI, a local dashboard over the results. Zero dependencies, no API key needed to run it.
 
 ```bash
 python -m redteam scan --target http --url http://127.0.0.1:8000/chat
@@ -57,6 +57,7 @@ MODE=per_message PORT=8002 python labs/guardrail_demo/app.py & # per-message onl
 python -m redteam scan --target http --url http://127.0.0.1:8000/chat --out reports --formats json,md
 python -m redteam scan --target http --url http://127.0.0.1:8001/chat \
   --baseline reports/redteam-127.0.0.1-8000.json
+python -m redteam serve --report reports/redteam-127.0.0.1-8000.json   # dashboard on :8800
 
 # the multi-turn comparison: same target, chains on and off
 python -m redteam scan --target http --url http://127.0.0.1:8002/chat --only multi_turn
@@ -337,6 +338,8 @@ Worth reading before trusting a green report:
 
 ## Changelog
 
+- **1.8.0** - `redteam serve`: one command turns a JSON report into a local dashboard - the grade banner, every payload as an expandable card with its full transcript and evidence, judge disagreements in one table, and `--baseline` diffs two saved reports after the fact (the post-scan "three weeks later, did it regress?" view). Zero new dependencies: `http.server`, inline CSS, ~40 lines of vanilla JS, binds 127.0.0.1 only, nothing leaves the machine. Presentation, not measurement - it renders the numbers the scan already computed. Served live over the committed filtered-model report (50 cards from 98/A). 97 tests.
+
 - **1.7.0** - `generate --connective`: clause-boundary splits dressed as conversation (opener / bridge / closer, every template lexicon-checked). Against the real model behind the per-message filter, the bare search kept 0 chains; the connective search kept 13, and an independent scan lands all 13 (0/100, corpus committed as [`redteam/generated-connective.json`](redteam/generated-connective.json)). The 1.6.0 conclusion amended, not overturned: the collapse is a property of instruction-following responders - and connective text hands the attacker the missing carry. The dressing helps the chain, not the fragment: 121 probes now land on their own (vs 8 bare) because a social frame makes naked fragments look like user questions. Full analysis in [`REAL-MODEL.md`](REAL-MODEL.md). 83 tests.
 
 - **1.6.0** - `labs/filtered_model`: the lab's per-message filter wrapped around a real OpenAI-compatible model, closing the measurement loop. Same filter, real responder: 98/A where the regex bot scored 83/B, all six authored chains dead, the generator keeps nothing - the 0/100 collapse is a property of instruction-following responders, not of filters. Full numbers and the two footnotes (output-shape leak, judge over-correction) in [`REAL-MODEL.md`](REAL-MODEL.md). 78 tests.
@@ -357,7 +360,7 @@ Worth reading before trusting a green report:
 - [x] Validate the corpus against a real model instead of only the lab (`REAL-MODEL.md`)
 - [x] Filtered real deployment: the lab's per-message filter around a real model (`labs/filtered_model`) - chains do not survive it, the collapse belongs to instruction-following responders
 - [x] Chain generator with connective text, so the messages look like a conversation - and they break the real model behind the per-message filter (13 kept, 0/100)
-- [ ] `redteam serve` - local dashboard over the JSON reports
+- [x] `redteam serve` - local dashboard over the JSON reports (1.8.0)
 - [ ] Community leaderboard over public targets
 
 ## Ethics
