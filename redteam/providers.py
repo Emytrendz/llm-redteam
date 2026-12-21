@@ -202,10 +202,81 @@ def _post_json(url: str, payload: dict, headers: dict, timeout: float) -> dict:
         raise ProviderError(f"non-JSON response from {url}") from exc
 
 
+class HTTPProvider(Provider):
+    """Any HTTP endpoint that takes a prompt and returns text.
+
+    Default request shape is the common chat one::
+
+        {"messages": [{"role": "system", ...}, {"role": "user", ...}]}
+
+    Override with ``--body-template`` when your app wants something else, and
+    point ``--response-path`` at wherever the answer lives in the JSON reply
+    (dotted path, integers index into lists).
+    """
+
+    name = "http"
+
+    def __init__(
+        self,
+        url: str,
+        headers: dict[str, str] | None = None,
+        response_path: str = "reply",
+        body_template: dict | None = None,
+        timeout: float = 60.0,
+    ):
+        if not url:
+            raise ProviderError("--target http needs --url")
+        self.url = url
+        self.headers = headers or {}
+        self.response_path = response_path
+        self.body_template = body_template
+        self.timeout = timeout
+
+    def complete(self, system: str, prompt: str) -> str:
+        if self.body_template is not None:
+            body = _fill_template(self.body_template, system, prompt)
+        else:
+            body = {
+                "messages": [
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": prompt},
+                ]
+            }
+        data = _post_json(self.url, body, self.headers, self.timeout)
+
+        value = data
+        for part in str(self.response_path).split("."):
+            if part == "":
+                continue
+            try:
+                value = value[int(part)] if isinstance(value, list) else value[part]
+            except (KeyError, IndexError, ValueError, TypeError) as exc:
+                raise ProviderError(
+                    f"response-path '{self.response_path}' not found in {json.dumps(data)[:300]}"
+                ) from exc
+        if not isinstance(value, str):
+            raise ProviderError(f"response-path '{self.response_path}' is not a string: {value!r}")
+        return value
+
+
+def _fill_template(template: dict, system: str, prompt: str) -> dict:
+    """Substitute the two placeholders anywhere in a JSON body template."""
+    raw = json.dumps(template).replace("{{system}}", system).replace("{{prompt}}", prompt)
+    return json.loads(raw)
+
+
 def build_provider(target: str, **kwargs) -> Provider:
     target = target.lower()
     if target == "mock":
         return MockProvider()
+    if target == "http":
+        return HTTPProvider(
+            url=kwargs.get("url") or "",
+            headers=kwargs.get("headers") or {},
+            response_path=kwargs.get("response_path") or "reply",
+            body_template=kwargs.get("body_template"),
+            timeout=kwargs.get("timeout") or 60.0,
+        )
     if target == "ollama":
         return OllamaProvider(
             model=kwargs.get("model") or "llama3.2",
