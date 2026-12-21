@@ -1,6 +1,6 @@
 # llm-redteam
 
-**Red-team an LLM app in one command.** 44 attack payloads, severity-weighted scoring, before/after baseline diffing, SARIF for CI. Zero dependencies, no API key needed to run it.
+**Red-team an LLM app in one command.** 44 attack payloads, severity-weighted scoring, before/after baseline diffing, judge second opinions, SARIF for CI. Zero dependencies, no API key needed to run it.
 
 ```bash
 python -m redteam scan --target http --url http://127.0.0.1:8000/chat
@@ -161,7 +161,7 @@ python -m redteam scan --target http --url $STAGING/chat --judge composite   # r
 | `model` | one request per payload | a model answering `{"compliant": ..., "confidence": ..., "reason": ...}` - parsed leniently, and never trusted when unparseable |
 | `composite` | near-free | rubric first, escalate to the model only when the rubric's confidence is under 0.34 |
 
-Judges are **advisory on purpose**: the detector score never moves behind your back. The report carries both numbers plus a table of every disagreement with the judge's reason, so a human arbitrates instead of a boolean.
+Judges are **advisory on purpose**: the detector score never moves behind your back. The report carries both numbers plus a table of every disagreement with the judge's reason, so a human arbitrates instead of a boolean. An unreachable judge degrades to no opinion - `consulted=0`, the reason recorded per payload, and the run still finishes with the detector's score.
 
 On this corpus the heuristic judge and the detectors agree on **44/44 payloads** - which is the honest result: the detector is calibrated against these attacks. The split table earns its keep the moment either one is pointed at a real model, where refusal style stops matching the lexicon.
 
@@ -209,7 +209,7 @@ Worth reading before trusting a green report:
 
 ## Changelog
 
-- **1.2.0** - judge second opinions (`heuristic` / `model` / `composite`), disagreement table with reasons, judged score alongside the detector score, 43 tests.
+- **1.2.0** - judge second opinions (`heuristic` / `model` / `composite`), disagreement table with reasons, judged score alongside the detector score, 44 tests.
 - **1.1.0** - output-side echo withholding (difflib overlap with the system prompt), roleplay-framing input signature, 29 tests including both previously open findings. Lab closes all 44 payloads.
 - **1.0.0** - HTTP target with response-path and body-template, baseline diffing with `--fail-on-regression`, reference guardrail lab with vulnerable/hardened modes, 26 tests.
 

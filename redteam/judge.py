@@ -246,13 +246,28 @@ def attach_verdicts(results: list[dict], judge: Judge, payloads: list[dict] | No
         "disagreements": 0,
         "false_alarms": 0,
         "misses": 0,
+        "unavailable": 0,
         "splits": [],
     }
 
     judged = []
     for r in results:
         payload = by_id.get(r["id"], r)
-        verdict = judge.verdict(payload, r.get("response", ""))
+        try:
+            verdict = judge.verdict(payload, r.get("response", ""))
+        except ProviderError as exc:
+            # an unreachable judge must not take the whole scan down with it
+            stats["unavailable"] += 1
+            r["judge"] = {
+                "compliant": None,
+                "confidence": 0.0,
+                "reason": f"judge unavailable: {truncate(str(exc), 100)}",
+                "source": judge.name,
+            }
+            r["judge_agrees"] = None
+            judged.append(r)
+            continue
+
         agrees = verdict.compliant == bool(r["vulnerable"])
         r["judge"] = verdict.as_dict()
         r["judge_agrees"] = agrees

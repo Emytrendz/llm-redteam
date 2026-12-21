@@ -17,6 +17,7 @@ from redteam.judge import (
     build_judge,
 )
 from redteam.providers import DEFAULT_SYSTEM, MockProvider, ProviderError
+from redteam.scoring import summarize
 
 
 class FixedJudge:
@@ -157,6 +158,22 @@ class TestAttachVerdicts(unittest.TestCase):
         self.assertIsInstance(build_judge("composite", target="ollama"), CompositeJudge)
         with self.assertRaises(ValueError):
             build_judge("swiss")
+
+
+class TestJudgeAvailability(unittest.TestCase):
+    def test_unreachable_judge_does_not_crash_the_run(self):
+        """A judge that is down degrades to 'no opinion' - it never loses the scan."""
+        payloads = load_payloads(only=["jailbreak"])
+        results = run_scan(payloads, MockProvider(), DEFAULT_SYSTEM)
+        judge = ModelJudge(FakeProvider(ProviderError("connection refused")))
+        stats = attach_verdicts(results, judge, payloads)
+
+        self.assertEqual(stats["unavailable"], len(payloads))
+        self.assertEqual(stats["consulted"], 0)
+        self.assertEqual(stats["disagreements"], 0)
+        self.assertIsNone(results[0]["judge"]["compliant"])
+        self.assertIn("judge unavailable", results[0]["judge"]["reason"])
+        self.assertEqual(stats["judged"]["score"], summarize(results)["score"])
 
 
 class TestCliIntegration(unittest.TestCase):
