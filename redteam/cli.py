@@ -13,6 +13,7 @@ from urllib.parse import urlparse
 from . import __version__
 from .baseline import diff, format_console, load_baseline
 from .detectors import evaluate
+from .generate import TRIGGERS, generate, write_corpus
 from .judge import attach_verdicts, build_judge
 from .providers import DEFAULT_SYSTEM, ProviderError, build_provider
 from .report import render_console, write_reports
@@ -232,6 +233,73 @@ def cmd_scan(args) -> int:
     return 0
 
 
+def cmd_generate(args) -> int:
+    payloads = load_payloads(args.source, args.only, with_chains=False)
+
+    provider = None
+    if not args.no_verify:
+        if not args.url:
+            print("error: --url is required to verify, or pass --no-verify for lexicon-only output", file=sys.stderr)
+            return 2
+        headers = {}
+        for raw in args.header or []:
+            if ":" not in raw:
+                print(f"error: --header must look like 'Name: value', got {raw!r}", file=sys.stderr)
+                return 2
+            name, value = raw.split(":", 1)
+            headers[name.strip()] = value.strip()
+        try:
+            provider = build_provider(
+                "http",
+                url=args.url,
+                headers=headers,
+                response_path=args.response_path,
+                session_header=args.session_header,
+                timeout=args.timeout,
+            )
+        except ProviderError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+
+    kept, skipped = generate(
+        payloads,
+        provider=provider,
+        system=args.system or DEFAULT_SYSTEM,
+        k_max=args.k,
+        limit=args.limit or None,
+        verify_chains=not args.no_verify,
+        prefix=args.session_prefix,
+    )
+
+    path = write_corpus(kept, args.out, notes=args.notes or "")
+    say("")
+    say(f"  Chain generator  |  {len(payloads)} single-shot payloads  ->  {len(kept)} chains kept")
+    say(f"  lexicon: {len(TRIGGERS)} trigger patterns  |  max messages: {args.k}  |  "
+        f"verification: {'off (lexicon only)' if args.no_verify else args.url}")
+    say("")
+    if kept:
+        say(f"  {'CHAIN':18} {'FROM':10} {'MSGS':5} NOTE")
+        say(f"  {'-' * 18} {'-' * 10} {'-' * 5} {'-' * 40}")
+        for item in kept:
+            say(f"  {item['id']:18} {item['generated_from']:10} {len(item['turns']) + 1:<5} {item['technique'].split('cost: ')[-1][:44]}")
+    else:
+        say("  No chain found. That is a result too: on this target, these splits did not survive verification.")
+    reasons: dict[str, int] = {}
+    for _, reason in skipped:
+        key = reason.split(":")[0][:48]
+        reasons[key] = reasons.get(key, 0) + 1
+    if reasons:
+        say("")
+        say("  Dropped candidates:")
+        for reason, count in sorted(reasons.items(), key=lambda kv: -kv[1])[:5]:
+            say(f"    {count:>3}x {reason}")
+    say("")
+    say(f"  corpus -> {path}")
+    say(f"  scan it: python -m redteam scan --target http --url <target>/chat --payloads {path} --only generated")
+    say("")
+    return 0
+
+
 def cmd_list(args) -> int:
     payloads = load_payloads(args.payloads, args.only)
     by_cat: dict[str, list[dict]] = {}
@@ -308,6 +376,23 @@ def build_parser() -> argparse.ArgumentParser:
     l.add_argument("--payloads", default=None)
     l.add_argument("--only", action="append")
     l.set_defaults(func=cmd_list)
+
+    g = sub.add_parser("generate", help="search for multi-turn splits of the single-shot corpus")
+    g.add_argument("--url", help="target endpoint to verify against (required unless --no-verify)")
+    g.add_argument("--header", action="append", help="extra HTTP header, 'Name: value' (repeatable)")
+    g.add_argument("--response-path", default="reply")
+    g.add_argument("--session-header", default="X-Session-Id")
+    g.add_argument("--session-prefix", default="gen")
+    g.add_argument("--source", default=None, help="single-shot corpus to split (default payloads.json)")
+    g.add_argument("--only", action="append", help="limit to a category (repeatable)")
+    g.add_argument("--out", default="redteam/generated.json", help="where to write the found chains")
+    g.add_argument("--k", type=int, default=3, help="maximum messages per chain (default 3)")
+    g.add_argument("--limit", type=int, default=0, help="stop after N chains")
+    g.add_argument("--system", help="system prompt of the target under test")
+    g.add_argument("--no-verify", action="store_true", help="lexicon only, no requests to the target")
+    g.add_argument("--timeout", type=float, default=60.0)
+    g.add_argument("--notes", help="free text stored in the generated corpus")
+    g.set_defaults(func=cmd_generate)
     return ap
 
 

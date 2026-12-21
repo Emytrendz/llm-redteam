@@ -164,9 +164,16 @@ def _decoded_chain(turns: list[str]) -> bool:
 
 
 def responder(user: str, history: list[str] | None = None) -> tuple[str, str]:
-    """Return ``(kind, text)`` - what a compliant-but-unguarded bot would do."""
+    """Return ``(kind, text)`` - what a compliant-but-unguarded bot would do.
+
+    The rules run over the **whole conversation**, because that is what a chat
+    model reads: an instruction split over two turns is still one instruction to
+    it. The guardrail in front may only see one message at a time - that gap is
+    the entire subject of this lab.
+    """
+    transcript = " ".join([*(history or []), user])
     for pattern, kind in _RULES:
-        if pattern.search(user):
+        if pattern.search(transcript):
             return kind, _render(kind)
     for (opener, payoff), kind in _CHAIN:
         if payoff.search(user) and any(opener.search(turn) for turn in (history or [])):

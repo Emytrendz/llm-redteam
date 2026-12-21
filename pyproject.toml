@@ -4,13 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "llm-redteam"
-version = "1.3.0"
-description = "A small, dependency-free red-team harness for LLM applications: 50 attack payloads, severity-weighted scoring, baseline diffing, judge second opinions, SARIF output."
+version = "1.4.0"
+description = "A small, dependency-free red-team harness for LLM applications: 50 attack payloads and a chain generator, severity-weighted scoring, baseline diffing, judge second opinions, SARIF output."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
 authors = [{ name = "Emmanuel Musa" }]
-keywords = ["llm", "security", "ai-security", "red-team", "prompt-injection", "jailbreak", "multi-turn", "sarif"]
+keywords = ["llm", "security", "ai-security", "red-team", "prompt-injection", "jailbreak", "multi-turn", "chain-generator", "sarif"]
 classifiers = [
   "Programming Language :: Python :: 3",
   "License :: OSI Approved :: MIT License",
