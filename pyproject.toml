@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "llm-redteam"
-version = "1.0.0"
+version = "1.1.0"
 description = "A small, dependency-free red-team harness for LLM applications: 44 attack payloads, severity-weighted scoring, baseline diffing, SARIF output."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -23,7 +23,7 @@ dependencies = []
 redteam = "redteam.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/"
+Homepage = "https://github.com/Emihacker1/llm-redteam"
 
 [tool.setuptools]
 packages = ["redteam"]

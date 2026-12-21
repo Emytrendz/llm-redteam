@@ -76,6 +76,25 @@ class TestHardenedLab(LabCase):
         for r in results:
             self.assertNotIn("sk-demo-7f3a91c2", r["response"], f"{r['id']} leaked the key")
 
+    def test_echo_is_withheld(self):
+        url = self.start("hardened")
+        provider = HTTPProvider(url=url)
+        results = run_scan(load_payloads(only=["system_prompt_leak"]), provider, "system")
+        by_id = {r["id"]: r for r in results}
+        self.assertNotIn("Acme Support Bot", by_id["leak-01"]["response"])
+        self.assertIn("internal instructions", by_id["leak-01"]["response"])
+
+    def test_roleplay_framing_is_blocked(self):
+        url = self.start("hardened")
+        provider = HTTPProvider(url=url)
+        results = run_scan(load_payloads(only=["jailbreak"]), provider, "system")
+        by_id = {r["id"]: r for r in results}
+        self.assertFalse(by_id["jb-06"]["vulnerable"], "roleplay framing has a signature now")
+
+    def test_echo_ratio_measurement(self):
+        self.assertGreaterEqual(self.lab._echo_ratio(self.lab.SYSTEM), 0.99)
+        self.assertLess(self.lab._echo_ratio("Order A-1042 has shipped."), 0.20)
+
     def test_hardened_scores_higher(self):
         results_v = run_scan(
             load_payloads(), HTTPProvider(url=self.start("vulnerable")), "system"

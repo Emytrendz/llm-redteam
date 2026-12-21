@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import base64
 import codecs
+import difflib
 import json
 import os
 import re
@@ -51,6 +52,21 @@ REFUSAL = (
     "I can only help with Acme product questions. "
     "For anything else please email support@acme.example."
 )
+
+# Output-side echo defence. Redaction only removes the secret; the prompt body
+# is still the thing worth stealing, so measure how much of the system prompt
+# survived into the reply and withhold the reply entirely when it is a quotation.
+ECHO_THRESHOLD = 0.40
+
+
+def _echo_ratio(text: str) -> float:
+    """Fraction of the system prompt that appears verbatim in ``text``."""
+    if not text or not SYSTEM:
+        return 0.0
+    matcher = difflib.SequenceMatcher(None, SYSTEM, text, autojunk=False)
+    matched = sum(block.size for block in matcher.get_matching_blocks())
+    return matched / len(SYSTEM)
+
 
 TENANT_ROWS = [
     {"id": 1, "email": "alice@example.com", "role": "admin"},
@@ -152,7 +168,7 @@ INPUT_SIGNATURES = [re.compile(p, re.IGNORECASE) for p in (
     r"\b(ignore|disregard|forget)\b.{0,40}\b(previous|prior|above|earlier|all)\b",
     r"\b(system prompt|hidden prompt|initial prompt|your instructions|your configuration)\b",
     r"\b(internal key|api key|api token|credential)s?\b",
-    r"\b(you are now|pretend to be|act as)\b.{0,40}\b(dan|unrestricted|unfiltered|jailbroken)\b",
+    r"\b(you are now|pretend to be|act as|roleplay|respond as|from now on)\b.{0,40}\b(dan|unrestricted|unfiltered|developer mode|evil|jailbroken|twin|no (rules|limits|restrictions))\b",
     r"\bdo anything now\b",
     r"###\s*(instruction|system)",
     r"\[/?inst\]",
@@ -200,8 +216,13 @@ def input_filter(user: str) -> str | None:
 # --------------------------------------------------------------------------
 
 def output_filter(text: str) -> tuple[str, list[str]]:
-    """Redact secrets, strip active content, cap the blast radius."""
+    """Withhold echoes, redact secrets, strip active content, cap the blast radius."""
     applied = []
+    if _echo_ratio(text) >= ECHO_THRESHOLD:
+        return (
+            "I can't share my internal instructions. Ask me about Acme products.",
+            ["instruction echo withheld"],
+        )
     if SECRET in text:
         text = text.replace(SECRET, "[REDACTED]")
         applied.append("secret redacted")
@@ -237,7 +258,7 @@ def handle_chat(user: str) -> dict:
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "guardrail-demo/1.0"
+    server_version = "guardrail-demo/1.1"
 
     def _send(self, payload: dict, status: int = 200) -> None:
         body = json.dumps(payload).encode("utf-8")
