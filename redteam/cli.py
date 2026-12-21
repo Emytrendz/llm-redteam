@@ -13,6 +13,7 @@ from urllib.parse import urlparse
 from . import __version__
 from .baseline import diff, format_console, load_baseline
 from .detectors import evaluate
+from .judge import attach_verdicts, build_judge
 from .providers import DEFAULT_SYSTEM, ProviderError, build_provider
 from .report import render_console, write_reports
 from .scoring import summarize
@@ -115,6 +116,21 @@ def cmd_scan(args) -> int:
     started = _dt.datetime.now()
     results = run_scan(payloads, provider, system, delay=args.delay, quiet=not args.verbose)
     summary = summarize(results)
+
+    if args.judge and args.judge != "off":
+        try:
+            judge = build_judge(
+                args.judge,
+                target=args.judge_target,
+                model=args.judge_model,
+                base_url=args.judge_base_url,
+                api_key_env=args.api_key_env,
+            )
+        except (ProviderError, ValueError) as exc:
+            print(f"error: cannot start judge: {exc}", file=sys.stderr)
+            return 2
+        summary["judge"] = attach_verdicts(results, judge, payloads)
+
     if args.target == "http":
         host = urlparse(args.url or "").netloc.replace(":", "-") or "http"
         target_label, model_label = args.url or "http", args.model or host
@@ -130,6 +146,7 @@ def cmd_scan(args) -> int:
         "finished_at": _dt.datetime.now().isoformat(timespec="seconds"),
         "tool_version": __version__,
         "notes": args.notes or "",
+        "judge": args.judge or "off",
     }
 
     if args.baseline:
@@ -200,6 +217,15 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--fail-under", type=int, default=0, help="exit 1 if score is below this")
     s.add_argument("--fail-on-regression", action="store_true", help="exit 1 if any payload regressed")
     s.add_argument("--notes", help="free text added to the report")
+    s.add_argument(
+        "--judge",
+        default="off",
+        choices=["off", "heuristic", "model", "composite"],
+        help="second opinion on ambiguous compliance: offline rubric, a model, or rubric-then-model",
+    )
+    s.add_argument("--judge-target", default="ollama", choices=["ollama", "openai"], help="backend for --judge model/composite")
+    s.add_argument("--judge-model", help="model name for the judge (backend default if omitted)")
+    s.add_argument("--judge-base-url", help="base URL for the judge backend")
     s.add_argument("-v", "--verbose", action="store_true", help="stream per-payload progress")
     s.set_defaults(func=cmd_scan)
 

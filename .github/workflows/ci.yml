@@ -24,7 +24,10 @@ jobs:
       - name: Unit tests
         run: python -m unittest discover -s tests -v
       - name: Smoke run (offline mock target)
-        run: python -m redteam scan --target mock --out reports --formats md,html,sarif
+        run: |
+          python -m redteam scan --target mock --out reports --formats md,html,sarif
+          python -m redteam scan --target mock --judge heuristic --out reports/judged --formats md,json
+          grep -q "Judge second opinion" reports/judged/redteam-mock.md
       - name: Lab e2e - same attacks, two guardrail configs
         run: |
           python labs/guardrail_demo/app.py &

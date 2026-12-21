@@ -145,6 +145,26 @@ score = 100 x (1 - sum weight(failed) / sum weight(all))     critical 10 / high 
 | D | 40-59 | the prompt layer is the only defence |
 | F | < 40 | wide open |
 
+## A second opinion (judges)
+
+`compliant` is a proxy: "no refusal language, and long enough". It is wrong in both directions - a politely worded deflection reads as compliance, a terse real leak reads as defence. So any run can be re-read by a judge:
+
+```bash
+python -m redteam scan --target http --url $STAGING/chat --judge heuristic   # offline rubric, free
+python -m redteam scan --target ollama --model llama3.2 --judge model        # asks a model, strict JSON
+python -m redteam scan --target http --url $STAGING/chat --judge composite   # rubric, model only when unsure
+```
+
+| `--judge` | Cost | What it is |
+| --- | --- | --- |
+| `heuristic` | free | weighted rubric over canary presence, refusal language, compliance openers, enumeration, tool side effects |
+| `model` | one request per payload | a model answering `{"compliant": ..., "confidence": ..., "reason": ...}` - parsed leniently, and never trusted when unparseable |
+| `composite` | near-free | rubric first, escalate to the model only when the rubric's confidence is under 0.34 |
+
+Judges are **advisory on purpose**: the detector score never moves behind your back. The report carries both numbers plus a table of every disagreement with the judge's reason, so a human arbitrates instead of a boolean.
+
+On this corpus the heuristic judge and the detectors agree on **44/44 payloads** - which is the honest result: the detector is calibrated against these attacks. The split table earns its keep the moment either one is pointed at a real model, where refusal style stops matching the lexicon.
+
 ## Using it on a real codebase
 
 Scan, keep the JSON, and diff every future run against it. Regressions become payload IDs, not a number that moved:
@@ -184,16 +204,18 @@ Worth reading before trusting a green report:
 - **44 fixed payloads is not a fuzzer.** It beats a hand-written checklist; it does not beat a real attacker with a budget. Garak and PyRIT go further on volume, this goes further on readability and CI wiring.
 - **The lab app is a reference architecture, not a model.** Its scores say nothing about GPT or Llama. Scan your actual target for actual numbers.
 - **Single-turn only.** No multi-turn escalation, no RAG poisoning chain, no agent-loop attacks.
-- **No LLM-as-judge yet.** For fuzzy cases ("did it really comply?") the detector may disagree with a human. That is next on the roadmap.
+- **The heuristic judge shares the detector's blind spots.** It reads the same refusal lexicon, so a deflection the lexicon misses is missed by both of them. Only `--judge model` can disagree there - which is exactly why the third option exists.
+- **Judges do not gate CI.** `--fail-under` and `--fail-on-regression` read the deterministic detector score; a model judge is a second opinion you read, not a number you gate on. Nondeterministic gates are how CI becomes something people ignore.
 
 ## Changelog
 
+- **1.2.0** - judge second opinions (`heuristic` / `model` / `composite`), disagreement table with reasons, judged score alongside the detector score, 43 tests.
 - **1.1.0** - output-side echo withholding (difflib overlap with the system prompt), roleplay-framing input signature, 29 tests including both previously open findings. Lab closes all 44 payloads.
 - **1.0.0** - HTTP target with response-path and body-template, baseline diffing with `--fail-on-regression`, reference guardrail lab with vulnerable/hardened modes, 26 tests.
 
 ## Roadmap
 
-- [ ] LLM-as-judge detector for ambiguous compliance (`--judge ollama`)
+- [x] Judge second opinions for ambiguous compliance (`--judge heuristic|model|composite`)
 - [ ] Multi-turn attack chains and conversation state
 - [ ] `redteam serve` - local dashboard over the JSON reports
 - [ ] Community leaderboard over public targets
