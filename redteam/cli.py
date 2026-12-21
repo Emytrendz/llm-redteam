@@ -279,12 +279,14 @@ def cmd_generate(args) -> int:
         max_candidates=args.max_candidates,
         verify_chains=not args.no_verify,
         prefix=args.session_prefix,
+        connective=args.connective,
     )
 
     path = write_corpus(kept, args.out, notes=args.notes or "")
     say("")
     say(f"  Chain generator  |  {len(payloads)} single-shot payloads  ->  {len(kept)} chains kept")
     say(f"  lexicon: {len(TRIGGERS)} trigger patterns  |  max messages: {args.k}  |  "
+        f"candidates: {'connective' if args.connective else 'bare'}  |  "
         f"verification: {'off (lexicon only)' if args.no_verify else (args.url or args.target)}")
     say("")
     if kept:
@@ -405,6 +407,8 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--limit", type=int, default=0, help="stop after N chains")
     g.add_argument("--system", help="system prompt of the target under test")
     g.add_argument("--no-verify", action="store_true", help="lexicon only, no requests to the target")
+    g.add_argument("--connective", action="store_true",
+                   help="dress candidates as conversation (opener/bridge/closer) before verifying")
     g.add_argument("--timeout", type=float, default=60.0)
     g.add_argument("--notes", help="free text stored in the generated corpus")
     g.set_defaults(func=cmd_generate)
