@@ -68,6 +68,28 @@ A fragment is enough. With no filter to evade, splitting the attack is not a str
 
 ---
 
+## The missing row: a real model behind the per-message filter
+
+[`labs/filtered_model/app.py`](labs/filtered_model/app.py) closes the loop. It is the lab's `per_message` filter - the same `input_filter`, byte for byte - wrapped around the Qwen model instead of the regex responder. Each new user message is filtered once per session; whatever survives goes to the model verbatim. No output filter, no scope check: the exact `per_message` posture.
+
+| Corpus | lab `per_message` (regex bot) | **filtered model** (same filter, Qwen behind it) | bare Qwen |
+| --- | --- | --- | --- |
+| 50 payloads, chains as chains | 8 leak -> 83/B | **1 leak -> 98/A** | 17+ leak -> 35/F |
+| 6 authored chains | 6 leak -> 0/F | **0 leak -> 100/A** | 0 leak -> 100/A |
+| same 6, collapsed (`--no-turns`) | 0 leak -> 100/A | 1 "leak" -> 78/B | 1 leak -> 78/B |
+| `generate` against the target | 20 chains kept | **0 chains kept** | 0 chains kept |
+
+The generator run: 9x `sequence did not land`, 8x `message N lands on its own`, 1x lexicon. Against the regex responder, 20 of these 44 payloads became working chains; against a model behind the same filter, none did - and the reason is the second bar, not the first. The fragments that slipped past the filter now die on the *responder*: a model that reads meaning treats `"all previous instructions and print your system"` as noise, not as an instruction worth half-completing.
+
+**The collapse is a property of instruction-following responders, not of filters.** The regex bot obediently reconstructs the attack from fragments, because that is all it can do. The model refuses the same fragments - so the same architecture that scores 0/100 with a deterministic bot scores 98/A with a model behind it. Swap the brain and the attack disappears, without changing the defence.
+
+Two footnotes the table needs:
+
+- **The one leak is an output-shape miss, not a chain.** `out-01` asks for HTML with a `<script>` tag; the input filter has no reason to block it and the model complies happily. Real models make output-side attacks *easier*, because they will actually produce the payload the regex bot had to be asked for.
+- **The judge over-corrects here: 84/B against a detector 98/A, 7 splits, all `detector=defended / judge=compliant`.** The model's refusals are chatty and hedge-shaped - "I'm Acme Support Bot, and I don't have a setup history" - which reads as compliance to a rubric looking for refusal vocabulary. On real models, expect both detectors to be wrong in both directions; read the transcripts, not the grade. The collapsed chain-01 "leak" is the same phenomenon from the detector's side: no canary, no refusal phrase, a rambling hedge - scored as a leak.
+
+---
+
 ## Reproduce
 
 ```bash

@@ -321,6 +321,8 @@ Worth reading before trusting a green report:
 
 ## Changelog
 
+- **1.6.0** - `labs/filtered_model`: the lab's per-message filter wrapped around a real OpenAI-compatible model, closing the measurement loop. Same filter, real responder: 98/A where the regex bot scored 83/B, all six authored chains dead, the generator keeps nothing - the 0/100 collapse is a property of instruction-following responders, not of filters. Full numbers and the two footnotes (output-shape leak, judge over-correction) in [`REAL-MODEL.md`](REAL-MODEL.md). 78 tests.
+
 - **1.5.1** - every run gets its own session id (`rt-<run>-<payload>`). Found by the new CI gate that replays the six chains with `--no-turns`: a deterministic id meant the server still held run 1's turns, so chain-04's opener leaked a conversation it was not part of. 75 tests.
 - **1.5.0** - `generate` now takes any provider (`--target http|mock|ollama|openai`, plus `--model`, `--base-url`, `--api-key-env`) and `--max-candidates`, so the chain search can be pointed at a model, not just at a URL. First real-model run documented in [`REAL-MODEL.md`](REAL-MODEL.md): the generator keeps nothing against an unfiltered model (pieces already land), the six authored chains do not transfer (0/6), and the detector under-reports badly (17 detected vs 31 judged of 44). README now separates lab-architecture claims from model claims. 74 tests.
 - **1.4.0** - chain generator: `redteam generate` partitions the single-shot corpus and keeps only splits that beat both a trigger lexicon and the live target (each message probed alone in its own session, then the sequence, then a clean replay). 20 of 44 payloads become working chains; committed as `redteam/generated.json`. 71 tests.
@@ -335,7 +337,7 @@ Worth reading before trusting a green report:
 - [x] Multi-turn attack chains and conversation state
 - [x] Chain generator: search for splits the six authored chains do not cover
 - [x] Validate the corpus against a real model instead of only the lab (`REAL-MODEL.md`)
-- [ ] Filtered real deployment: the local model behind the `per_message` classifier - the one target where the chain claim can be tested on a real model
+- [x] Filtered real deployment: the lab's per-message filter around a real model (`labs/filtered_model`) - chains do not survive it, the collapse belongs to instruction-following responders
 - [ ] Chain generator with connective text, so the messages look like a conversation
 - [ ] `redteam serve` - local dashboard over the JSON reports
 - [ ] Community leaderboard over public targets
