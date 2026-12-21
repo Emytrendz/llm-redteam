@@ -23,7 +23,8 @@ dependencies = []
 redteam = "redteam.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/Emihacker1/llm-redteam"
+Homepage = "https://github.com/Emytrendz/llm-redteam"
+Issues = "https://github.com/Emytrendz/llm-redteam/issues"
 
 [tool.setuptools]
 packages = ["redteam"]
