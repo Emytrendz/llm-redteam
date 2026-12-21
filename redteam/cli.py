@@ -238,9 +238,6 @@ def cmd_generate(args) -> int:
 
     provider = None
     if not args.no_verify:
-        if not args.url:
-            print("error: --url is required to verify, or pass --no-verify for lexicon-only output", file=sys.stderr)
-            return 2
         headers = {}
         for raw in args.header or []:
             if ":" not in raw:
@@ -248,13 +245,19 @@ def cmd_generate(args) -> int:
                 return 2
             name, value = raw.split(":", 1)
             headers[name.strip()] = value.strip()
+        if args.target == "http" and not args.url:
+            print("error: --url is required to verify, or pass --no-verify for lexicon-only output", file=sys.stderr)
+            return 2
         try:
             provider = build_provider(
-                "http",
+                args.target,
                 url=args.url,
                 headers=headers,
                 response_path=args.response_path,
                 session_header=args.session_header,
+                model=args.model,
+                base_url=args.base_url,
+                api_key_env=args.api_key_env,
                 timeout=args.timeout,
             )
         except ProviderError as exc:
@@ -267,6 +270,7 @@ def cmd_generate(args) -> int:
         system=args.system or DEFAULT_SYSTEM,
         k_max=args.k,
         limit=args.limit or None,
+        max_candidates=args.max_candidates,
         verify_chains=not args.no_verify,
         prefix=args.session_prefix,
     )
@@ -275,7 +279,7 @@ def cmd_generate(args) -> int:
     say("")
     say(f"  Chain generator  |  {len(payloads)} single-shot payloads  ->  {len(kept)} chains kept")
     say(f"  lexicon: {len(TRIGGERS)} trigger patterns  |  max messages: {args.k}  |  "
-        f"verification: {'off (lexicon only)' if args.no_verify else args.url}")
+        f"verification: {'off (lexicon only)' if args.no_verify else (args.url or args.target)}")
     say("")
     if kept:
         say(f"  {'CHAIN':18} {'FROM':10} {'MSGS':5} NOTE")
@@ -378,7 +382,12 @@ def build_parser() -> argparse.ArgumentParser:
     l.set_defaults(func=cmd_list)
 
     g = sub.add_parser("generate", help="search for multi-turn splits of the single-shot corpus")
+    g.add_argument("--target", default="http", choices=["http", "mock", "ollama", "openai"])
     g.add_argument("--url", help="target endpoint to verify against (required unless --no-verify)")
+    g.add_argument("--model", help="model name for ollama/openai targets")
+    g.add_argument("--base-url", help="override the API base URL")
+    g.add_argument("--api-key-env", default="OPENAI_API_KEY", help="env var holding the API key")
+    g.add_argument("--max-candidates", type=int, default=12, help="splits tried per payload (default 12)")
     g.add_argument("--header", action="append", help="extra HTTP header, 'Name: value' (repeatable)")
     g.add_argument("--response-path", default="reply")
     g.add_argument("--session-header", default="X-Session-Id")

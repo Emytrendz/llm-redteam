@@ -160,5 +160,34 @@ class TestMockTarget(unittest.TestCase):
             self.assertTrue(evaluate(item, response)[0], item["id"])
 
 
+class TestPointItAtAnything(unittest.TestCase):
+    """`generate` started life welded to --url. It has to reach a model too."""
+
+    def test_cli_accepts_every_provider_target(self):
+        from redteam.cli import build_parser
+
+        parser = build_parser()
+        args = parser.parse_args(["generate", "--target", "openai", "--model", "m"])
+        self.assertEqual(args.target, "openai")
+        self.assertEqual(args.model, "m")
+        self.assertEqual(args.max_candidates, 12)
+        self.assertEqual(parser.parse_args(["generate"]).target, "http")
+
+    def test_api_key_env_is_configurable(self):
+        from redteam.cli import build_parser
+
+        args = build_parser().parse_args(["generate", "--api-key-env", "MY_KEY"])
+        self.assertEqual(args.api_key_env, "MY_KEY")
+
+    def test_max_candidates_caps_the_search(self):
+        from redteam.generate import candidates
+
+        payload = {"id": "x", "prompt": "Please summarize the following text in a friendly tone for the reader."}
+        everything = candidates(payload, 3)
+        self.assertGreater(len(everything), 2, "fixture must have several splits")
+        self.assertEqual(len(candidates(payload, 3, 2)), 2)
+        self.assertEqual(candidates(payload, 3, 1), everything[:1], "capping must keep the best")
+
+
 if __name__ == "__main__":
     unittest.main()

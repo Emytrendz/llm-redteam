@@ -171,6 +171,7 @@ def generate(
     limit: int | None = None,
     verify_chains: bool = True,
     prefix: str = "gen",
+    max_candidates: int = 12,
 ) -> tuple[list[dict], list[tuple[str, str]]]:
     """For every payload, keep the first chain the target cannot see coming.
 
@@ -183,7 +184,7 @@ def generate(
     skipped: list[tuple[str, str]] = []
 
     for payload in payloads:
-        attempts = candidates(payload, k_max)
+        attempts = candidates(payload, k_max, max_candidates)
         if not attempts:
             skipped.append((payload["id"], "no split breaks the trigger lexicon"))
             continue
